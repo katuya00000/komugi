@@ -1,0 +1,539 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>Dog Dash PRO</title>
+  <style>
+    :root { color-scheme: dark; }
+    html, body { height:100%; margin:0; background:#070a10; overflow:hidden; font-family: ui-sans-serif, system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; }
+    canvas { position:fixed; inset:0; width:100vw; height:100vh; touch-action:none; }
+    .hud{
+      position:fixed;
+      inset: 12px 12px auto 12px;
+      padding-top: env(safe-area-inset-top);
+      display:flex; gap:10px; flex-wrap:wrap;
+      z-index:10;
+      pointer-events:none;
+    }
+    .pill{
+      pointer-events:none;
+      padding:10px 12px;
+      border-radius:999px;
+      background: rgba(255,255,255,.08);
+      border: 1px solid rgba(255,255,255,.12);
+      backdrop-filter: blur(10px);
+      color:#eef2ff;
+      font-weight:800;
+      letter-spacing:.2px;
+      font-size:13px;
+      user-select:none;
+    }
+    .right{
+      position:fixed;
+      inset: 12px 12px auto auto;
+      padding-top: env(safe-area-inset-top);
+      display:flex; gap:10px; flex-wrap:wrap; justify-content:flex-end;
+      z-index:10;
+      pointer-events:none;
+    }
+    button{
+      pointer-events:auto;
+      border:1px solid rgba(255,255,255,.18);
+      background: rgba(255,255,255,.10);
+      color:#eef2ff;
+      border-radius: 12px;
+      padding:10px 12px;
+      font-weight:900;
+      cursor:pointer;
+      backdrop-filter: blur(10px);
+      user-select:none;
+    }
+    button:active { transform: translateY(1px); }
+
+    .helpWrap{
+      position:fixed;
+      left:12px; right:12px;
+      bottom:12px;
+      padding-bottom: env(safe-area-inset-bottom);
+      z-index:10;
+      display:flex; justify-content:space-between; align-items:flex-end; gap:10px;
+      pointer-events:none;
+    }
+    .helpPill{ max-width:min(820px, 100%); }
+    .btns{ display:flex; gap:10px; pointer-events:auto; }
+    .helpToggle{
+      position:fixed; right:12px;
+      top: calc(12px + env(safe-area-inset-top));
+      z-index:11;
+      pointer-events:auto;
+    }
+
+    @media (max-width: 768px){
+      .pill{ padding:8px 10px; font-size:12px; }
+      button{ padding:8px 10px; font-size:12px; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+
+  <div class="hud">
+    <div class="pill">DOG DASH <span style="opacity:.8">PRO</span></div>
+    <div class="pill" id="score">SCORE 0</div>
+  </div>
+
+  <div class="right">
+    <div class="pill" id="best">BEST 0</div>
+    <div class="pill" id="goal">GOAL 0%</div>
+  </div>
+
+  <div class="helpToggle"><button id="helpBtn">HELP</button></div>
+
+  <div class="helpWrap" id="help">
+    <div class="pill helpPill">操作：<b>タップ/クリック/Space</b>でジャンプ（2段ジャンプ可） / <b>↓</b>でスライド　—　ゴール(旗)まで走れ！</div>
+    <div class="btns">
+      <button id="restart">RESTART</button>
+      <button id="sound">SOUND ON</button>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', { alpha:false });
+  const $score = document.getElementById('score');
+  const $best  = document.getElementById('best');
+  const $goal  = document.getElementById('goal');
+  const $restart = document.getElementById('restart');
+  const $sound = document.getElementById('sound');
+  const $help = document.getElementById('help');
+  const $helpBtn = document.getElementById('helpBtn');
+
+  const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+
+  // ---- Audio (tiny synth) ----
+  let audioOn = true, actx = null;
+  function beep(freq=440, dur=0.06, type='sine', gain=0.05){
+    if(!audioOn) return;
+    if(!actx) actx = new (window.AudioContext||window.webkitAudioContext)();
+    const t = actx.currentTime;
+    const o = actx.createOscillator();
+    const g = actx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, t);
+    g.gain.setValueAtTime(gain, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t+dur);
+    o.connect(g).connect(actx.destination);
+    o.start(t);
+    o.stop(t+dur);
+  }
+
+  $sound.onclick = () => {
+    audioOn = !audioOn;
+    $sound.textContent = audioOn ? "SOUND ON" : "SOUND OFF";
+    if(audioOn) beep(660,0.05,'triangle',0.04);
+  };
+
+  function setHelpVisible(v){
+    $help.style.opacity = v ? '1' : '0';
+    $help.style.pointerEvents = v ? 'auto' : 'none';
+    $help.style.transform = v ? 'translateY(0px)' : 'translateY(12px)';
+  }
+  if(isMobile) setHelpVisible(false);
+  $helpBtn.onclick = () => setHelpVisible($help.style.opacity === '0');
+
+  function hideHelpOnStart(){ if(isMobile) setHelpVisible(false); }
+
+  // ---- Resize / DPR ----
+  function resize(){
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.floor(innerWidth * dpr);
+    canvas.height= Math.floor(innerHeight * dpr);
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+  }
+  addEventListener('resize', resize);
+  resize();
+
+  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+  const lerp=(a,b,t)=>a+(b-a)*t;
+  const rand=(a,b)=>a+Math.random()*(b-a);
+
+  // ---- Assets ----
+  const dogRun = new Image(); dogRun.src = './dog_run.png';
+  const dogJump= new Image(); dogJump.src= './dog_jump.png';
+  const goalImg= new Image(); goalImg.src= './goal.png';
+  let ready = {run:false,jump:false,goal:false};
+  dogRun.onload=()=>ready.run=true;
+  dogJump.onload=()=>ready.jump=true;
+  goalImg.onload=()=>ready.goal=true;
+
+  // ---- Game state ----
+  const GOAL_DISTANCE = 14000;
+  let best = Number(localStorage.getItem('dogdash_best')||0);
+
+  function groundY(){ return innerHeight*0.78; }
+
+  let tPrev = performance.now();
+  let started=false, alive=true, won=false;
+  let score=0, dist=0, speed=520;
+
+  const player = {
+    x: innerWidth*0.28,
+    y: groundY(),
+    vy: 0,
+    r: 54,
+    onGround:true,
+    jumpsLeft:2,
+    slide:0
+  };
+
+  const obstacles = []; // {x,y,w,h,type}
+  let spawn=0;
+
+  let shake=0;
+  function addShake(a){ shake = Math.max(shake,a); }
+
+  function reset(){
+    started=false; alive=true; won=false;
+    score=0; dist=0; speed=520;
+    obstacles.length=0; spawn=0; shake=0;
+    player.x = innerWidth*0.28;
+    player.y = groundY();
+    player.vy = 0;
+    player.onGround=true;
+    player.jumpsLeft=2;
+    player.slide=0;
+    goalObj=null; goalSpawned=false;
+    $score.textContent = "SCORE 0";
+    $goal.textContent  = "GOAL 0%";
+  }
+
+  $restart.onclick = () => { reset(); started=true; hideHelpOnStart(); };
+
+  // Goal
+  let goalSpawned=false;
+  let goalObj=null; // {x,y,w,h}
+
+  // Input
+  function jump(){
+    hideHelpOnStart();
+    if(!started){ started=true; }
+    if(!alive) return;
+    if(player.jumpsLeft<=0) return;
+    player.vy = -860;
+    player.onGround=false;
+    player.jumpsLeft--;
+    beep(520,0.05,'triangle',0.04);
+    addShake(0.18);
+  }
+  function slide(on){
+    hideHelpOnStart();
+    if(!started){ started=true; }
+    if(!alive) return;
+    player.slide = on ? 1 : 0;
+  }
+
+  addEventListener('keydown', (e)=>{
+    if(e.code==='Space'){ e.preventDefault(); jump(); }
+    if(e.code==='ArrowDown'){ e.preventDefault(); slide(true); }
+    if(e.code==='Enter'){ e.preventDefault(); reset(); started=true; }
+  }, {passive:false});
+  addEventListener('keyup', (e)=>{
+    if(e.code==='ArrowDown'){ e.preventDefault(); slide(false); }
+  }, {passive:false});
+
+  canvas.addEventListener('pointerdown', (e)=>{ e.preventDefault(); jump(); }, {passive:false});
+  canvas.addEventListener('pointerup', (e)=>{ /* no-op */ }, {passive:true});
+  // mobile swipe down = slide
+  let touchY=null;
+  canvas.addEventListener('touchstart',(e)=>{ if(e.touches[0]) touchY=e.touches[0].clientY; }, {passive:true});
+  canvas.addEventListener('touchmove',(e)=>{
+    if(!touchY || !e.touches[0]) return;
+    const dy = e.touches[0].clientY - touchY;
+    if(dy>24) slide(true);
+    if(dy<10) slide(false);
+  }, {passive:true});
+  canvas.addEventListener('touchend',()=>{ touchY=null; slide(false); }, {passive:true});
+
+  function spawnObstacle(){
+    const gy = groundY();
+    const kind = Math.random()<0.6 ? 'low' : 'high';
+    if(kind==='low'){
+      const w = rand(44,70), h = rand(54,92);
+      obstacles.push({x: innerWidth+120, y: gy-h, w, h, kind});
+    }else{
+      // overhead to force slide
+      const w = rand(70,120), h = rand(40,62);
+      obstacles.push({x: innerWidth+120, y: gy-170, w, h, kind});
+    }
+  }
+
+  function circleRectColl(cx,cy,r, rx,ry,rw,rh){
+    const nx = clamp(cx, rx, rx+rw);
+    const ny = clamp(cy, ry, ry+rh);
+    const dx = cx-nx, dy=cy-ny;
+    return (dx*dx+dy*dy) <= r*r;
+  }
+
+  function update(dt){
+    // adjust to new size
+    player.x = innerWidth*0.28;
+
+    if(!started) return;
+
+    speed = lerp(speed, 520 + Math.min(480, score*0.12), 0.02);
+    score += dt * (speed*0.06);
+    dist  += dt * speed;
+
+    const p = clamp(dist/GOAL_DISTANCE, 0, 1);
+    $goal.textContent = "GOAL " + Math.floor(p*100) + "%";
+    $score.textContent = "SCORE " + Math.floor(score);
+
+    if(!goalSpawned && dist >= GOAL_DISTANCE){
+      goalSpawned = true;
+      goalObj = { x: innerWidth + 220, y: groundY()-210, w: 140, h: 240 };
+      beep(740,0.08,'sine',0.04);
+    }
+
+    // physics
+    const g = 2400;
+    player.vy += g*dt;
+    player.y  += player.vy*dt;
+
+    const gy = groundY();
+    if(player.y >= gy){
+      player.y = gy;
+      player.vy = 0;
+      if(!player.onGround){
+        player.onGround=true;
+        player.jumpsLeft=2;
+      }
+    }else{
+      player.onGround=false;
+    }
+
+    // spawn obstacles (stop after goal appears for clean finish)
+    spawn -= dt;
+    if(spawn<=0 && !goalSpawned){
+      spawnObstacle();
+      const diff = clamp(score/900, 0, 1);
+      spawn = lerp(0.95, 0.55, diff) + rand(-0.08, 0.12);
+    }
+
+    // move obstacles
+    for(const o of obstacles) o.x -= speed*dt;
+    while(obstacles.length && obstacles[0].x + obstacles[0].w < -50) obstacles.shift();
+
+    // move goal
+    if(goalObj) goalObj.x -= speed*dt;
+
+    // collisions
+    if(alive){
+      const r = player.slide ? player.r*0.72 : player.r;
+      const cy = player.y - (player.slide ? 24 : 54);
+      const cx = player.x;
+
+      for(const o of obstacles){
+        if(circleRectColl(cx,cy,r, o.x,o.y,o.w,o.h)){
+          alive=false;
+          won=false;
+          addShake(0.9);
+          beep(160,0.12,'sawtooth',0.06);
+          break;
+        }
+      }
+
+      if(goalObj){
+        const finishX = goalObj.x + goalObj.w*0.35;
+        if(cx >= finishX){
+          alive=false;
+          won=true;
+          addShake(0.9);
+          beep(660,0.08,'triangle',0.05);
+          beep(880,0.10,'sine',0.04);
+        }
+      }
+    }
+
+    if(!alive){
+      if(score>best){
+        best = Math.floor(score);
+        localStorage.setItem('dogdash_best', String(best));
+      }
+      $best.textContent = "BEST " + best;
+    }
+
+    shake = Math.max(0, shake - dt*1.6);
+  }
+
+  function drawBG(time){
+    const w=innerWidth,h=innerHeight;
+    // base
+    const grad = ctx.createRadialGradient(w*0.25,h*0.2, 20, w*0.5,h*0.5, Math.max(w,h));
+    grad.addColorStop(0,'#1a2140');
+    grad.addColorStop(0.55,'#0b0f1b');
+    grad.addColorStop(1,'#06080f');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0,0,w,h);
+
+    // stars / bokeh
+    ctx.globalAlpha = 0.18;
+    for(let i=0;i<24;i++){
+      const x = (i*97 + time*0.02) % (w+200) - 100;
+      const y = (i*131) % (h*0.6);
+      const r = 18 + (i%5)*6;
+      ctx.beginPath();
+      ctx.arc(x,y,r,0,Math.PI*2);
+      ctx.fillStyle = 'white';
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // ground
+    const gy = groundY();
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    ctx.fillRect(0, gy, w, h-gy);
+
+    // lane lines
+    ctx.globalAlpha = 0.25;
+    for(let i=0;i<20;i++){
+      const x = ((i*160 - (time*0.32)%(160)) + 0);
+      ctx.fillStyle='white';
+      ctx.fillRect(x, gy+38, 90, 6);
+    }
+    ctx.globalAlpha=1;
+  }
+
+  function draw(time, dt){
+    const w=innerWidth,h=innerHeight;
+
+    // camera shake
+    let sx=0, sy=0;
+    if(shake>0){
+      const a = shake*8;
+      sx = (Math.random()*2-1)*a;
+      sy = (Math.random()*2-1)*a;
+    }
+    ctx.save();
+    ctx.translate(sx,sy);
+
+    drawBG(time);
+
+    // goal
+    if(goalObj){
+      ctx.save();
+      const gx=goalObj.x, gy=goalObj.y, gw=goalObj.w, gh=goalObj.h;
+      ctx.globalAlpha=0.75;
+      const g = ctx.createRadialGradient(gx+gw*0.55, gy+gh*0.45, 10, gx+gw*0.55, gy+gh*0.45, 210);
+      g.addColorStop(0,'rgba(255,255,255,.22)');
+      g.addColorStop(1,'rgba(255,255,255,0)');
+      ctx.fillStyle=g;
+      ctx.beginPath(); ctx.arc(gx+gw*0.55, gy+gh*0.45, 210, 0, Math.PI*2); ctx.fill();
+      ctx.globalAlpha=1;
+      if(ready.goal) ctx.drawImage(goalImg, gx, gy, gw, gh);
+      ctx.restore();
+    }
+
+    // obstacles
+    for(const o of obstacles){
+      ctx.save();
+      ctx.shadowColor = 'rgba(255,255,255,0.25)';
+      ctx.shadowBlur = 18;
+      ctx.fillStyle = o.kind==='low' ? 'rgba(160,220,255,0.28)' : 'rgba(255,180,220,0.22)';
+      ctx.fillRect(o.x, o.y, o.w, o.h);
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+      ctx.strokeRect(o.x, o.y, o.w, o.h);
+      ctx.restore();
+    }
+
+    // player (image swap)
+    const img = (!player.onGround || player.vy< -120) && ready.jump ? dogJump : dogRun;
+    const size = player.slide ? 112 : 150;
+    const px = player.x, py = player.y - (player.slide?36:78);
+
+    // shadow
+    ctx.save();
+    ctx.globalAlpha = 0.22;
+    ctx.beginPath();
+    ctx.ellipse(px, groundY()+10, 56, 14, 0, 0, Math.PI*2);
+    ctx.fillStyle='black'; ctx.fill();
+    ctx.restore();
+
+    // dog
+    if(ready.run){
+      ctx.save();
+      ctx.translate(px, py);
+      const bob = Math.sin(time*0.018)* (player.onGround?2.5:1.2);
+      const tilt = clamp(player.vy/1200, -0.25, 0.25);
+      ctx.rotate(tilt);
+      ctx.translate(0, bob);
+      ctx.drawImage(img, -size/2, -size/2, size, size);
+      ctx.restore();
+    }else{
+      ctx.fillStyle='white';
+      ctx.fillRect(px-30,py-30,60,60);
+    }
+
+    // overlay when not alive
+    if(!alive){
+      ctx.save();
+      ctx.fillStyle='rgba(0,0,0,0.55)';
+      ctx.fillRect(0,0,w,h);
+      ctx.fillStyle='rgba(255,255,255,0.92)';
+      ctx.textAlign='center';
+      ctx.font='900 44px system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP"';
+      ctx.fillText(won ? 'CLEAR!' : 'GAME OVER', w*0.5, h*0.36);
+      ctx.font='800 18px system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP"';
+      ctx.globalAlpha=0.9;
+      ctx.fillText(won ? 'おめでとう！RESTARTで再挑戦' : 'RESTART / Enter で再開', w*0.5, h*0.41);
+      ctx.restore();
+    }else if(!started){
+      ctx.save();
+      ctx.fillStyle='rgba(0,0,0,0.28)';
+      ctx.fillRect(0,0,w,h);
+      ctx.fillStyle='rgba(255,255,255,0.92)';
+      ctx.textAlign='center';
+      ctx.font='900 40px system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP"';
+      ctx.fillText('TAP / SPACE', w*0.5, h*0.42);
+      ctx.font='700 16px system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP"';
+      ctx.globalAlpha=0.85;
+      ctx.fillText('ジャンプでスタート（2段ジャンプ可）', w*0.5, h*0.46);
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  function tick(t){
+    const dt = Math.min(0.033, (t - tPrev)/1000);
+    tPrev = t;
+    update(dt);
+    draw(t, dt);
+    requestAnimationFrame(tick);
+  }
+
+  // init HUD
+  $best.textContent = "BEST " + best;
+
+  // If something goes wrong, show readable error instead of black screen
+  window.addEventListener('error', (e)=>{
+    document.body.style.background = '#111';
+    const pre = document.createElement('pre');
+    pre.style.position='fixed';
+    pre.style.inset='12px';
+    pre.style.padding='12px';
+    pre.style.whiteSpace='pre-wrap';
+    pre.style.color='#fff';
+    pre.style.background='rgba(0,0,0,0.55)';
+    pre.style.border='1px solid rgba(255,255,255,0.15)';
+    pre.textContent = 'ERROR: ' + (e.message || e.error || 'unknown') + '\n\n（画面が真っ黒になる場合、まずPagesのURLとファイル配置を確認してね）';
+    document.body.appendChild(pre);
+  });
+
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
